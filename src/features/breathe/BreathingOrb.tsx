@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { useEffect } from 'react';
+import { StyleSheet, View } from 'react-native';
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -7,99 +7,76 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 
-import { colors, radii, spacing, typography } from '@/src/theme';
+import { AppText } from '@/components';
+import { colors } from '@/theme';
 import { PhaseAction } from './patterns';
 
+const ORB = 200;
+const SCALE: Record<PhaseAction, number> = { in: 1.25, hold: 1.25, out: 0.85, rest: 0.85 };
+
 type BreathingOrbProps = {
-  label: string;
-  seconds: number;
+  running: boolean;
   action: PhaseAction;
-  isRunning: boolean;
+  /** Length of the current phase, used for the animation duration. */
+  phaseSeconds: number;
+  /** Changes whenever a new phase starts (even if the action repeats). */
+  step: number;
+  label: string;
+  countdown?: number;
   reducedMotion: boolean;
 };
 
 export function BreathingOrb({
-  label,
-  seconds,
+  running,
   action,
-  isRunning,
+  phaseSeconds,
+  step,
+  label,
+  countdown,
   reducedMotion,
 }: BreathingOrbProps) {
   const scale = useSharedValue(1);
-  const haloScale = useSharedValue(1);
-  const [countdown, setCountdown] = useState(seconds);
+  const glow = useSharedValue(0.25);
 
-  // Countdown timer inside the orb
   useEffect(() => {
-    if (!isRunning) {
-      setCountdown(seconds);
+    if (!running) {
+      scale.set(withTiming(1, { duration: 800 }));
+      glow.set(withTiming(0.25, { duration: 800 }));
       return;
     }
-    setCountdown(seconds);
-    const interval = setInterval(() => {
-      setCountdown((prev) => Math.max(1, prev - 1));
-    }, 1000);
-    return () => clearInterval(interval);
-  }, [isRunning, seconds, label]);
+    const target = SCALE[action];
+    const easing = Easing.inOut(Easing.sin);
+    const duration = phaseSeconds * 1000;
+    // Reduced motion: no size change, only a gentle brightness shift.
+    scale.set(reducedMotion ? 1 : withTiming(target, { duration, easing }));
+    glow.set(withTiming(action === 'in' || action === 'hold' ? 0.55 : 0.2, { duration, easing }));
+  }, [running, action, phaseSeconds, step, reducedMotion, scale, glow]);
 
-  // Orb scale animation based on breathing action
-  useEffect(() => {
-    if (!isRunning) {
-      scale.value = withTiming(1, { duration: 600 });
-      haloScale.value = withTiming(1, { duration: 600 });
-      return;
-    }
-
-    if (reducedMotion) {
-      scale.value = 1;
-      haloScale.value = 1;
-      return;
-    }
-
-    const duration = seconds * 1000;
-    const easing = Easing.inOut(Easing.ease);
-
-    switch (action) {
-      case 'in':
-        scale.value = withTiming(1.35, { duration, easing });
-        haloScale.value = withTiming(1.5, { duration, easing });
-        break;
-      case 'hold':
-        // Stay full
-        scale.value = 1.35;
-        haloScale.value = withTiming(1.4, { duration, easing });
-        break;
-      case 'out':
-        scale.value = withTiming(0.95, { duration, easing });
-        haloScale.value = withTiming(1.05, { duration, easing });
-        break;
-      case 'rest':
-        // Stay small
-        scale.value = 0.95;
-        haloScale.value = 1.0;
-        break;
-    }
-  }, [action, isRunning, reducedMotion, scale, haloScale, seconds]);
-
-  const animatedOrbStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
-  }));
-
-  const animatedHaloStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: haloScale.value }],
-    opacity: isRunning ? 0.35 : 0.15,
+  const orbStyle = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
+  const haloStyle = useAnimatedStyle(() => ({
+    opacity: glow.value,
+    transform: [{ scale: scale.value * 1.18 }],
   }));
 
   return (
-    <View style={styles.container}>
-      {/* Soft glowing ambient halo */}
-      <Animated.View style={[styles.halo, animatedHaloStyle]} />
-
-      {/* Main interactive breathing orb */}
-      <Animated.View style={[styles.orb, animatedOrbStyle]}>
-        <Text style={styles.label}>{label}</Text>
-        {isRunning && <Text style={styles.countdown}>{countdown}</Text>}
-      </Animated.View>
+    <View
+      style={styles.container}
+      accessible
+      accessibilityLiveRegion="polite"
+      accessibilityLabel={countdown != null ? `${label}, ${countdown}` : label}>
+      <Animated.View style={[styles.halo, haloStyle]} />
+      <Animated.View style={[styles.ring, orbStyle]} />
+      <Animated.View style={[styles.orb, orbStyle]} />
+      <View style={styles.labels} pointerEvents="none">
+        <AppText variant="title" color={colors.onAccent} align="center">
+          {label}
+        </AppText>
+        {countdown != null ? (
+          <AppText variant="number" color={colors.onAccent} align="center" style={styles.count}>
+            {countdown}
+          </AppText>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -107,39 +84,32 @@ export function BreathingOrb({
 const styles = StyleSheet.create({
   container: {
     alignItems: 'center',
+    height: ORB * 1.6,
     justifyContent: 'center',
-    minHeight: 280,
-    position: 'relative',
+    width: '100%',
   },
   halo: {
-    position: 'absolute',
-    width: 210,
-    height: 210,
-    borderRadius: radii.pill,
     backgroundColor: colors.teal,
+    borderRadius: ORB,
+    height: ORB,
+    position: 'absolute',
+    width: ORB,
+  },
+  ring: {
+    borderColor: colors.borderStrong,
+    borderRadius: ORB,
+    borderWidth: 1,
+    height: ORB + 28,
+    position: 'absolute',
+    width: ORB + 28,
   },
   orb: {
-    alignItems: 'center',
     backgroundColor: colors.teal,
-    borderRadius: radii.pill,
-    height: 180,
-    justifyContent: 'center',
-    shadowColor: colors.teal,
-    shadowOpacity: 0.45,
-    shadowRadius: spacing.xl,
-    width: 180,
+    borderRadius: ORB,
+    height: ORB,
+    position: 'absolute',
+    width: ORB,
   },
-  label: {
-    color: colors.backgroundDeep,
-    fontSize: typography.body,
-    fontWeight: '600',
-    textAlign: 'center',
-    paddingHorizontal: spacing.md,
-  },
-  countdown: {
-    color: colors.backgroundDeep,
-    fontSize: 26,
-    fontWeight: '700',
-    marginTop: spacing.xs,
-  },
+  labels: { alignItems: 'center', paddingHorizontal: 24 },
+  count: { marginTop: 2, opacity: 0.8 },
 });
