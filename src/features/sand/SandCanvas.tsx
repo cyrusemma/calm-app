@@ -1,89 +1,139 @@
-import { useMemo, useRef, useState } from 'react';
-import { PanResponder, StyleSheet, View } from 'react-native';
+import { memo, useRef, useState } from 'react';
+import { GestureResponderEvent, StyleSheet, View } from 'react-native';
 
-import { colors } from '@/src/theme';
+import { colors, radii } from '@/theme';
 
-type Point = { x: number; y: number };
+export type Point = { x: number; y: number };
+export type Stroke = { id: number; color: string; width: number; points: Point[] };
+
+/** Skip points closer than this to keep the number of rendered segments low. */
+const MIN_DISTANCE = 3;
 
 type SandCanvasProps = {
-  onDraw: () => void;
-  strokeColor?: string;
-  strokeWidth?: number;
+  strokes: Stroke[];
+  color: string;
+  width: number;
+  onStrokeEnd: (stroke: Stroke) => void;
+  onStrokeStart?: () => void;
 };
 
-export function SandCanvas({
-  onDraw,
-  strokeColor = colors.sand,
-  strokeWidth = 4,
-}: SandCanvasProps) {
-  const [points, setPoints] = useState<Point[]>([]);
-  const currentPoints = useRef<Point[]>([]);
-  const lastRender = useRef(0);
+export function SandCanvas({ strokes, color, width, onStrokeEnd, onStrokeStart }: SandCanvasProps) {
+  const [active, setActive] = useState<Stroke | null>(null);
+  const activeRef = useRef<Stroke | null>(null);
+  const frame = useRef<number | null>(null);
+  const nextId = useRef(0);
 
-  const responder = useMemo(
-    () =>
-      PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onPanResponderGrant: (event) => {
-          const point = { x: event.nativeEvent.locationX, y: event.nativeEvent.locationY };
-          currentPoints.current = [point];
-          setPoints([point]);
-          onDraw();
-        },
-        onPanResponderMove: (event) => {
-          const point = { x: event.nativeEvent.locationX, y: event.nativeEvent.locationY };
-          currentPoints.current.push(point);
-          const now = Date.now();
-          if (now - lastRender.current > 50) {
-            lastRender.current = now;
-            setPoints([...currentPoints.current]);
-          }
-        },
-        onPanResponderRelease: () => setPoints([...currentPoints.current]),
-        onPanResponderTerminate: () => setPoints([...currentPoints.current]),
-      }),
-    [onDraw],
-  );
+  const point = (e: GestureResponderEvent): Point => ({ x: e.nativeEvent.locationX, y: e.nativeEvent.locationY });
+
+  const flush = () => {
+    frame.current = null;
+    const s = activeRef.current;
+    if (s) setActive({ ...s, points: [...s.points] });
+  };
+
+  const handleGrant = (e: GestureResponderEvent) => {
+    nextId.current += 1;
+    activeRef.current = { id: nextId.current, color, width, points: [point(e)] };
+    setActive(activeRef.current);
+    onStrokeStart?.();
+  };
+
+  const handleMove = (e: GestureResponderEvent) => {
+    const s = activeRef.current;
+    if (!s) return;
+    const p = point(e);
+    const last = s.points[s.points.length - 1];
+    if (Math.hypot(p.x - last.x, p.y - last.y) < MIN_DISTANCE) return;
+    s.points.push(p);
+    // Re-render at most once per frame.
+    if (frame.current == null) frame.current = requestAnimationFrame(flush);
+  };
+
+  const handleEnd = () => {
+    const s = activeRef.current;
+    activeRef.current = null;
+    if (frame.current != null) cancelAnimationFrame(frame.current);
+    frame.current = null;
+    setActive(null);
+    if (s) onStrokeEnd(s);
+  };
 
   return (
-    <View style={styles.canvas} {...responder.panHandlers}>
-      {points.slice(1).map((point, index) => {
-        const previous = points[index];
-        const length = Math.hypot(point.x - previous.x, point.y - previous.y);
-        const angle = Math.atan2(point.y - previous.y, point.x - previous.x);
+    <View
+      style={styles.canvas}
+      accessibilityLabel="Sand drawing area"
+      accessibilityHint="Drag your finger to draw in the sand"
+      onStartShouldSetResponder={() => true}
+      onMoveShouldSetResponder={() => true}
+      onResponderTerminationRequest={() => false}
+      onResponderGrant={handleGrant}
+      onResponderMove={handleMove}
+      onResponderRelease={handleEnd}
+      onResponderTerminate={handleEnd}>
+      {/* pointerEvents none keeps touch coordinates relative to the canvas, not to a stroke. */}
+      <View style={StyleSheet.absoluteFill} pointerEvents="none">
+        {strokes.map((s) => (
+          <StrokeView key={s.id} stroke={s} />
+        ))}
+        {active ? <StrokeView stroke={active} /> : null}
+      </View>
+    </View>
+  );
+}
+
+/** Finished strokes never change, so memo keeps them from re-rendering while you draw. */
+const StrokeView = memo(function StrokeView({ stroke }: { stroke: Stroke }) {
+  const { points, color, width } = stroke;
+  const half = width / 2;
+  if (points.length === 1) {
+    const p = points[0];
+    return (
+      <View
+        style={[
+          styles.segment,
+          { left: p.x - half, top: p.y - half, width, height: width, borderRadius: half, backgroundColor: color },
+        ]}
+      />
+    );
+  }
+  return (
+    <>
+      {points.slice(1).map((p, i) => {
+        const prev = points[i];
+        const length = Math.hypot(p.x - prev.x, p.y - prev.y);
+        const angle = Math.atan2(p.y - prev.y, p.x - prev.x);
         return (
           <View
-            key={`${index}-${point.x}-${point.y}`}
+            key={i}
             style={[
-              styles.line,
+              styles.segment,
               {
-                backgroundColor: strokeColor,
-                borderRadius: strokeWidth,
-                height: strokeWidth,
-                left: previous.x,
-                top: previous.y,
+                backgroundColor: color,
+                borderRadius: half,
+                height: width,
+                left: prev.x - half,
+                top: prev.y - half,
+                // Overlap by one stroke width so joints look continuous.
+                width: length + width,
+                transformOrigin: [half, half, 0],
                 transform: [{ rotate: `${angle}rad` }],
-                width: length,
               },
             ]}
           />
         );
       })}
-    </View>
+    </>
   );
-}
+});
 
 const styles = StyleSheet.create({
   canvas: {
-    backgroundColor: 'rgba(213, 185, 135, 0.18)',
-    borderColor: colors.glassBorder,
-    borderRadius: 24,
-    borderWidth: 1,
+    backgroundColor: 'rgba(227, 201, 154, 0.08)',
+    borderColor: colors.border,
+    borderRadius: radii.lg,
+    borderWidth: StyleSheet.hairlineWidth,
     flex: 1,
     overflow: 'hidden',
   },
-  line: {
-    position: 'absolute',
-    transformOrigin: 'left center',
-  },
+  segment: { position: 'absolute' },
 });

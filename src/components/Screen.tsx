@@ -1,25 +1,48 @@
 import { PropsWithChildren } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { colors, spacing } from '@/src/theme';
+import { spacing } from '@/theme';
+import { Background } from './Background';
 
-export function Screen({ children }: PropsWithChildren) {
+type ScreenProps = PropsWithChildren<{
+  /** Scrollable screens (Garden, Settings) vs. fixed layouts (Breathe, Sand). */
+  scroll?: boolean;
+}>;
+
+/**
+ * Standard screen shell: background, safe areas (including the native tab
+ * bar inset on iOS) and consistent horizontal padding.
+ */
+export function Screen({ children, scroll = false }: ScreenProps) {
   return (
-    <SafeAreaView style={styles.safeArea} edges={['top', 'left', 'right']}>
-      <View style={styles.content}>{children}</View>
-    </SafeAreaView>
+    <Background>
+      <SafeAreaView style={styles.fill} edges={['top', 'left', 'right', 'bottom']}>
+        {scroll ? (
+          <ScrollView
+            style={styles.fill}
+            contentContainerStyle={styles.scrollContent}
+            showsVerticalScrollIndicator={false}>
+            {children}
+          </ScrollView>
+        ) : (
+          <View style={[styles.fill, styles.content]}>{children}</View>
+        )}
+      </SafeAreaView>
+    </Background>
   );
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: 'transparent',
-  },
+  fill: { flex: 1 },
   content: {
-    flex: 1,
     paddingHorizontal: spacing.xl,
-    paddingVertical: spacing.lg,
+    paddingTop: spacing.lg,
+    paddingBottom: spacing.lg,
+  },
+  scrollContent: {
+    paddingHorizontal: spacing.xl,
+    paddingTop: spacing.lg,
+    paddingBottom: spacing.huge,
   },
 });

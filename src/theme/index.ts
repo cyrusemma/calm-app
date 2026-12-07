@@ -1,5 +1,2 @@
-export { colors } from './colors';
-export { durations } from './durations';
-export { radii } from './radii';
-export { spacing } from './spacing';
-export { typography } from './typography';
+export { colors, hitTarget, radii, spacing, type } from './tokens';
+export type { TypeVariant } from './tokens';
