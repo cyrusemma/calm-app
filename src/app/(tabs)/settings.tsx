@@ -31,22 +31,25 @@ export default function SettingsScreen() {
 
       <SectionLabel>Feedback</SectionLabel>
       <Card style={styles.group}>
-        {/* Haptics only exist on devices; the chime currently only plays on web (see lib/sound.ts). */}
-        {Platform.OS === 'web' ? (
-          <ToggleRow
-            title="Chime"
-            detail="A soft bell at each breathing phase."
-            value={soundEnabled}
-            onChange={setSoundEnabled}
-          />
-        ) : (
+        <ToggleRow
+          title="Sound"
+          detail={
+            Platform.OS === 'web'
+              ? 'Sand sounds, and a soft bell at each breathing phase.'
+              : 'The hiss and crunch of sand, pouring water and landing stones.'
+          }
+          value={soundEnabled}
+          onChange={setSoundEnabled}
+        />
+        {/* Haptics only exist on devices. */}
+        {Platform.OS !== 'web' ? (
           <ToggleRow
             title="Haptics"
-            detail="A gentle tap at each breathing phase."
+            detail="Feel the grain of the sand, and a gentle tap at each breathing phase."
             value={hapticsEnabled}
             onChange={setHapticsEnabled}
           />
-        )}
+        ) : null}
       </Card>
 
       <SectionLabel>Progress</SectionLabel>

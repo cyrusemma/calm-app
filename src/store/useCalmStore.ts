@@ -38,7 +38,7 @@ export const useCalmStore = create<CalmState>()(
   persist(
     (set) => ({
       hapticsEnabled: true,
-      soundEnabled: false,
+      soundEnabled: true,
       ...initialProgress,
 
       setHapticsEnabled: (hapticsEnabled) => set({ hapticsEnabled }),
