@@ -4,6 +4,9 @@ import { createJSONStorage, persist } from 'zustand/middleware';
 
 import { localDayKey, yesterdayKey } from '@/lib/dates';
 
+/** A sand creation kept in the garden. Its sand is stored separately (see features/garden/creations). */
+export type CreationMeta = { id: string; createdAt: number; sandType: string; objectCount: number };
+
 type Preferences = {
   hapticsEnabled: boolean;
   soundEnabled: boolean;
@@ -17,7 +20,14 @@ type Progress = {
   lastSessionDate: string | null;
 };
 
+type Collection = {
+  /** Newest first. */
+  creations: CreationMeta[];
+};
+
 type Actions = {
+  addCreation: (meta: CreationMeta) => void;
+  removeCreation: (id: string) => void;
   setHapticsEnabled: (enabled: boolean) => void;
   setSoundEnabled: (enabled: boolean) => void;
   /** Record a finished session (breathing or sand) worth `minutes` calm minutes. */
@@ -25,7 +35,7 @@ type Actions = {
   resetProgress: () => void;
 };
 
-export type CalmState = Preferences & Progress & Actions;
+export type CalmState = Preferences & Progress & Collection & Actions;
 
 const initialProgress: Progress = {
   calmMinutes: 0,
@@ -38,8 +48,12 @@ export const useCalmStore = create<CalmState>()(
   persist(
     (set) => ({
       hapticsEnabled: true,
-      soundEnabled: false,
+      soundEnabled: true,
       ...initialProgress,
+      creations: [],
+
+      addCreation: (meta) => set((state) => ({ creations: [meta, ...state.creations] })),
+      removeCreation: (id) => set((state) => ({ creations: state.creations.filter((c) => c.id !== id) })),
 
       setHapticsEnabled: (hapticsEnabled) => set({ hapticsEnabled }),
       setSoundEnabled: (soundEnabled) => set({ soundEnabled }),
@@ -68,7 +82,8 @@ export const useCalmStore = create<CalmState>()(
       version: 1,
       storage: createJSONStorage(() => AsyncStorage),
       // Persist data only, never functions.
-      partialize: ({ hapticsEnabled, soundEnabled, calmMinutes, totalSessions, streakDays, lastSessionDate }) => ({
+      partialize: ({ hapticsEnabled, soundEnabled, calmMinutes, totalSessions, streakDays, lastSessionDate, creations }) => ({
+        creations,
         hapticsEnabled,
         soundEnabled,
         calmMinutes,
