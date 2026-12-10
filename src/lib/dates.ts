@@ -17,3 +17,11 @@ export function formatClock(totalSeconds: number): string {
   const secs = totalSeconds % 60;
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** e.g. "Dec 10", for labelling saved things. */
+export function formatShortDate(timestamp: number): string {
+  const d = new Date(timestamp);
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+}

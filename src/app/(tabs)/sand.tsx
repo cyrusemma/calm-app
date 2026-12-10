@@ -1,7 +1,9 @@
-import { useCallback, useRef, useState } from 'react';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { AppText, Button, Screen, SegmentedControl } from '@/components';
+import { keepCreation, loadCreation } from '@/features/garden';
 import {
   MouldShape,
   ObjectKind,
@@ -22,36 +24,33 @@ type Option<T extends string> = { value: T; label: string };
 const TOOLS: Option<SandTool>[] = [
   { value: 'finger', label: 'Draw' },
   { value: 'rake', label: 'Rake' },
-  { value: 'dig', label: 'Dig' },
-  { value: 'palm', label: 'Smooth' },
-  { value: 'pour', label: 'Pour sand' },
+  { value: 'hand', label: 'Dig' },
+  { value: 'bucket', label: 'Bucket' },
   { value: 'water', label: 'Water' },
+  { value: 'pour', label: 'Pour sand' },
+  { value: 'objects', label: 'Objects' },
   { value: 'mould', label: 'Mould' },
-  { value: 'objects', label: 'Stones' },
+  { value: 'palm', label: 'Smooth' },
 ];
 
 const TOOL_TIPS: Record<SandTool, string> = {
   finger: 'Draw slowly. Feel the sand part around your finger.',
   rake: 'Rake long, even lines.',
-  dig: 'Press to scoop, move aside, lift to pour it out.',
+  hand: 'Hold to dig. Sand is thrown aside and the hole gets deeper.',
+  bucket: 'Hold to fill the bucket, then tap somewhere to tip it out.',
   palm: 'Sweep your palm to smooth the sand.',
   pour: 'Hold to pour. Watch it pile up and slide.',
-  water: 'Hold to pour water. Damp sand holds its shape.',
-  mould: 'Tap to turn out a mould. Wet sand works best.',
-  objects: 'Tap to drop. Drag to plough. Pour sand to bury.',
+  water: 'Hold to pour. Pail pours a lot at once. Water fills holes.',
+  mould: 'Tap to turn out a mould. Wet sand holds its shape.',
+  objects: 'Tap to drop. Drag to plough. Drop into water to splash.',
 };
 
-const BRUSH_OPTIONS = [
-  { value: 'fine', label: 'Small' },
-  { value: 'medium', label: 'Medium' },
-  { value: 'wide', label: 'Large' },
-] as const satisfies readonly Option<SandBrush>[];
-
-const COMPACT_BRUSH_OPTIONS = [
-  { value: 'fine', label: 'S' },
-  { value: 'medium', label: 'M' },
-  { value: 'wide', label: 'L' },
-] as const satisfies readonly Option<SandBrush>[];
+const SIZE_LABELS: Partial<Record<SandTool, [string, string, string]>> = {
+  water: ['Drip', 'Cup', 'Pail'],
+  pour: ['Trickle', 'Stream', 'Lots'],
+  bucket: ['Small', 'Medium', 'Big'],
+};
+const SIZES: SandBrush[] = ['fine', 'medium', 'wide'];
 
 const MOULDS: Option<MouldShape>[] = [
   { value: 'tower', label: 'Tower' },
@@ -61,10 +60,14 @@ const MOULDS: Option<MouldShape>[] = [
 ];
 
 const OBJECTS: Option<ObjectKind>[] = [
+  { value: 'stone', label: 'Zen stone' },
   { value: 'pebble', label: 'Pebble' },
   { value: 'shell', label: 'Shell' },
+  { value: 'starfish', label: 'Starfish' },
   { value: 'marble', label: 'Marble' },
   { value: 'glass', label: 'Sea glass' },
+  { value: 'crystal', label: 'Crystal' },
+  { value: 'leaf', label: 'Leaf' },
 ];
 
 /** Time in the sand before smoothing counts as a calm session. */
@@ -107,6 +110,23 @@ function Chips<T extends string>({
   );
 }
 
+function Pill({ label, on, onPress, hint }: { label: string; on: boolean; onPress: () => void; hint?: string }) {
+  return (
+    <Pressable
+      accessibilityRole="switch"
+      accessibilityLabel={label}
+      accessibilityHint={hint}
+      accessibilityState={{ checked: on }}
+      hitSlop={6}
+      onPress={onPress}
+      style={({ pressed }) => [styles.pill, on && styles.pillOn, pressed && styles.pressed]}>
+      <AppText variant="caption" color={on ? colors.onAccent : colors.textMuted} style={styles.bold}>
+        {label}
+      </AppText>
+    </Pressable>
+  );
+}
+
 export default function SandScreen() {
   const tray = useRef<SandTrayHandle>(null);
   const startedAt = useRef<number | null>(null);
@@ -114,14 +134,34 @@ export default function SandScreen() {
   const [brush, setBrush] = useState<SandBrush>('medium');
   const [sandType, setSandType] = useState<SandTypeId>('desert');
   const [mould, setMould] = useState<MouldShape>('tower');
-  const [objectKind, setObjectKind] = useState<ObjectKind>('pebble');
+  const [objectKind, setObjectKind] = useState<ObjectKind>('stone');
+  const [view3d, setView3d] = useState(false);
   const [canUndo, setCanUndo] = useState(false);
+  const [bucketFill, setBucketFill] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
 
   const hapticsEnabled = useCalmStore((s) => s.hapticsEnabled);
   const soundEnabled = useCalmStore((s) => s.soundEnabled);
   const setSoundEnabled = useCalmStore((s) => s.setSoundEnabled);
   const recordSession = useCalmStore((s) => s.recordSession);
+
+  // Opened from the garden: load that creation into the tray.
+  const { load } = useLocalSearchParams<{ load?: string }>();
+  const openCreation = useEffectEvent((id: string) => {
+    loadCreation(id).then((saved) => {
+      if (!saved) {
+        setNotice('That creation could not be opened.');
+        return;
+      }
+      setSandType(saved.sandType);
+      tray.current?.load(saved);
+      setNotice('Opened from your garden. Carry on where you left off.');
+    });
+    router.setParams({ load: undefined });
+  });
+  useEffect(() => {
+    if (load) openCreation(load);
+  }, [load]);
 
   const onStrokeStart = useCallback(() => {
     startedAt.current ??= Date.now();
@@ -138,6 +178,17 @@ export default function SandScreen() {
     setNotice(`${SAND_TYPES[next].label}: ${SAND_TYPES[next].grain.toLowerCase()}`);
   };
 
+  const keep = () => {
+    const saved = tray.current?.capture();
+    if (!saved) return;
+    keepCreation(saved)
+      .then(() => {
+        setNotice('Kept in your garden.');
+        if (hapticsEnabled) success();
+      })
+      .catch(() => setNotice('Could not keep this one. Your phone may be out of space.'));
+  };
+
   const smooth = () => {
     const seconds = startedAt.current ? (Date.now() - startedAt.current) / 1000 : 0;
     if (seconds >= MIN_SECONDS_TO_RECORD) {
@@ -152,41 +203,64 @@ export default function SandScreen() {
     tray.current?.smooth();
   };
 
+  const tip =
+    tool === 'bucket' && bucketFill > 0.01
+      ? `Bucket ${Math.round(bucketFill * 100)}% full. Tap anywhere to tip it out.`
+      : view3d && !notice
+        ? `${TOOL_TIPS[tool]} Two fingers turn the tray.`
+        : TOOL_TIPS[tool];
+  const sizeLabels = SIZE_LABELS[tool] ?? ['Small', 'Medium', 'Large'];
+  const sizeOptions = SIZES.map((value, i) => ({ value, label: sizeLabels[i] }));
+
   return (
     <Screen>
       <View style={styles.header}>
-        <AppText variant="eyebrow" color={colors.teal}>
+        <AppText variant="eyebrow" color={colors.teal} style={styles.flex}>
           Sand
         </AppText>
-        <AppText variant="caption" color={colors.textMuted} numberOfLines={2} style={styles.flex}>
-          {notice ?? TOOL_TIPS[tool]}
-        </AppText>
-        <Pressable
-          accessibilityRole="switch"
-          accessibilityLabel="Sound"
-          accessibilityState={{ checked: soundEnabled }}
-          hitSlop={8}
-          onPress={() => setSoundEnabled(!soundEnabled)}
-          style={[styles.soundToggle, soundEnabled && styles.soundOn]}>
-          <AppText variant="caption" color={soundEnabled ? colors.onAccent : colors.textMuted} style={styles.bold}>
-            {soundEnabled ? 'Sound on' : 'Sound off'}
-          </AppText>
-        </Pressable>
+        <Pill label="3D" on={view3d} onPress={() => setView3d(!view3d)} hint="Tilt the tray to see it in 3D" />
+        <Pill label="Sound" on={soundEnabled} onPress={() => setSoundEnabled(!soundEnabled)} />
+        <Pill label="Keep" on={false} onPress={keep} hint="Save this tray to your garden" />
       </View>
+      <AppText variant="caption" color={colors.textMuted} numberOfLines={2} style={styles.notice}>
+        {notice ?? tip}
+      </AppText>
 
-      <SandTray
-        ref={tray}
-        tool={tool}
-        brush={brush}
-        sandType={sandType}
-        mould={mould}
-        objectKind={objectKind}
-        haptics={hapticsEnabled}
-        sound={soundEnabled}
-        onStrokeStart={onStrokeStart}
-        onHistoryChange={setCanUndo}
-        onHint={setNotice}
-      />
+      <View style={styles.trayWrap}>
+        <SandTray
+          ref={tray}
+          tool={tool}
+          brush={brush}
+          sandType={sandType}
+          mould={mould}
+          objectKind={objectKind}
+          haptics={hapticsEnabled}
+          sound={soundEnabled}
+          view3d={view3d}
+          onStrokeStart={onStrokeStart}
+          onHistoryChange={setCanUndo}
+          onHint={setNotice}
+          onBucketChange={setBucketFill}
+        />
+        {view3d ? (
+          <View style={styles.turn} pointerEvents="box-none">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Turn left"
+              onPress={() => tray.current?.turn(-Math.PI / 4)}
+              style={({ pressed }) => [styles.turnButton, pressed && styles.pressed]}>
+              <AppText variant="bodyStrong">↺</AppText>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Turn right"
+              onPress={() => tray.current?.turn(Math.PI / 4)}
+              style={({ pressed }) => [styles.turnButton, pressed && styles.pressed]}>
+              <AppText variant="bodyStrong">↻</AppText>
+            </Pressable>
+          </View>
+        ) : null}
+      </View>
 
       <View style={styles.tools}>
         <Chips label="Tool" options={TOOLS} value={tool} onChange={chooseTool} />
@@ -199,11 +273,16 @@ export default function SandScreen() {
               <Chips label="Mould" options={MOULDS} value={mould} onChange={setMould} />
             </View>
             <View style={styles.compactSize}>
-              <SegmentedControl accessibilityLabel="Size" options={COMPACT_BRUSH_OPTIONS} value={brush} onChange={setBrush} />
+              <SegmentedControl
+                accessibilityLabel="Size"
+                options={SIZES.map((value, i) => ({ value, label: ['S', 'M', 'L'][i] }))}
+                value={brush}
+                onChange={setBrush}
+              />
             </View>
           </View>
         ) : (
-          <SegmentedControl accessibilityLabel="Size" options={BRUSH_OPTIONS} value={brush} onChange={setBrush} />
+          <SegmentedControl accessibilityLabel="Size" options={sizeOptions} value={brush} onChange={setBrush} />
         )}
 
         <View style={styles.row}>
@@ -241,18 +320,32 @@ export default function SandScreen() {
 const SWATCH = 22;
 
 const styles = StyleSheet.create({
-  header: { alignItems: 'center', flexDirection: 'row', gap: spacing.md, marginBottom: spacing.md },
+  header: { alignItems: 'center', flexDirection: 'row', gap: spacing.sm },
+  notice: { marginBottom: spacing.sm, marginTop: spacing.xs, minHeight: 36 },
   flex: { flex: 1 },
   bold: { fontWeight: '600' },
-  soundToggle: {
+  pill: {
     backgroundColor: colors.surface,
     borderColor: colors.border,
     borderRadius: radii.pill,
     borderWidth: 1,
+    minHeight: 32,
+    justifyContent: 'center',
     paddingHorizontal: spacing.md,
-    paddingVertical: spacing.xs + 2,
   },
-  soundOn: { backgroundColor: colors.teal, borderColor: colors.teal },
+  pillOn: { backgroundColor: colors.teal, borderColor: colors.teal },
+  trayWrap: { flex: 1 },
+  turn: { bottom: spacing.md, flexDirection: 'row', gap: spacing.sm, position: 'absolute', right: spacing.md },
+  turnButton: {
+    alignItems: 'center',
+    backgroundColor: 'rgba(10,22,32,0.6)',
+    borderColor: colors.borderStrong,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    height: 40,
+    justifyContent: 'center',
+    width: 40,
+  },
   tools: { gap: spacing.md, marginTop: spacing.lg },
   chips: { gap: spacing.sm, paddingRight: spacing.sm },
   chip: {

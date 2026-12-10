@@ -1,39 +1,53 @@
 import { AudioPlayer, createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 
+import type { SandTypeId } from './sandTypes';
+
 /**
- * The sand tray's sound: looping friction textures that swell with finger
- * speed and fade when it stops, plus a one-shot thump when things land.
- * Sounds are synthesised by scripts/generate-sand-sounds.mjs.
+ * The sand tray's sound: looping textures that swell gently with finger speed
+ * and fade when it stops, plus one-shots for landings, splashes and scoops.
+ * Sounds are synthesised by scripts/generate-sand-sounds.mjs and all sit at
+ * the same quiet loudness; MASTER keeps everything soft.
  *
- * Call `drive()` whenever a sound should be heard (every move event is fine)
+ * Call `drive()` whenever a loop should be heard (every move event is fine)
  * and `update()` once per animation frame; loops fade out on their own once
  * they are no longer driven.
  */
 
-export type LoopId = 'fine' | 'medium' | 'coarse' | 'wet' | 'pour' | 'water';
+export type LoopId = SandTypeId | 'wet' | 'pour' | 'trickle' | 'gush';
+export type OneShotId = 'thud' | 'plop' | 'scoop';
 
 const LOOP_SOURCES: Record<LoopId, number> = {
-  fine: require('../../../assets/sounds/sand-fine.wav'),
-  medium: require('../../../assets/sounds/sand-medium.wav'),
-  coarse: require('../../../assets/sounds/sand-coarse.wav'),
+  silk: require('../../../assets/sounds/sand-silk.wav'),
+  desert: require('../../../assets/sounds/sand-desert.wav'),
+  beach: require('../../../assets/sounds/sand-beach.wav'),
+  rose: require('../../../assets/sounds/sand-rose.wav'),
+  volcanic: require('../../../assets/sounds/sand-volcanic.wav'),
   wet: require('../../../assets/sounds/sand-wet.wav'),
   pour: require('../../../assets/sounds/sand-pour.wav'),
-  water: require('../../../assets/sounds/water.wav'),
+  trickle: require('../../../assets/sounds/water-trickle.wav'),
+  gush: require('../../../assets/sounds/water-pour.wav'),
 };
-const THUD_SOURCE: number = require('../../../assets/sounds/thud.wav');
 
+const ONE_SHOT_SOURCES: Record<OneShotId, number> = {
+  thud: require('../../../assets/sounds/thud.wav'),
+  plop: require('../../../assets/sounds/plop.wav'),
+  scoop: require('../../../assets/sounds/scoop.wav'),
+};
+
+/** Overall loudness. Calm, never startling. */
+const MASTER = 0.5;
 /** A loop keeps playing this long after its last drive() before fading. */
-const HOLD_MS = 90;
+const HOLD_MS = 110;
 /** Fraction of the remaining distance to the target volume covered per frame. */
-const FADE = 0.2;
-const THUD_VOICES = 3;
+const FADE = 0.14;
+const VOICES = 3;
 
 type Loop = { player: AudioPlayer; level: number; target: number; drivenAt: number; playing: boolean };
+type Voices = { players: AudioPlayer[]; next: number };
 
 export class SandAudio {
   private loops = new Map<LoopId, Loop>();
-  private thuds: AudioPlayer[] = [];
-  private nextThud = 0;
+  private shots = new Map<OneShotId, Voices>();
   private started = false;
   private enabled = true;
 
@@ -66,18 +80,26 @@ export class SandAudio {
     if (!this.enabled) return;
     this.start();
     const loop = this.loop(id);
-    loop.target = Math.min(1, Math.max(0, level));
+    // Several sources may drive the same loop in one frame; keep the loudest.
+    const fresh = now - loop.drivenAt > 16;
+    loop.target = fresh ? level : Math.max(loop.target, level);
+    loop.target = Math.min(1, Math.max(0, loop.target));
     loop.drivenAt = now;
   }
 
-  /** Something landed in the sand. */
-  thud(volume: number) {
+  /** Play a one-shot at `volume` (0..1). */
+  play(id: OneShotId, volume: number) {
     if (!this.enabled) return;
     this.start();
-    if (this.thuds.length < THUD_VOICES) this.thuds.push(createAudioPlayer(THUD_SOURCE));
-    const player = this.thuds[this.nextThud % this.thuds.length];
-    this.nextThud++;
-    player.volume = Math.min(1, Math.max(0.05, volume));
+    let voices = this.shots.get(id);
+    if (!voices) {
+      voices = { players: [], next: 0 };
+      this.shots.set(id, voices);
+    }
+    if (voices.players.length < VOICES) voices.players.push(createAudioPlayer(ONE_SHOT_SOURCES[id]));
+    const player = voices.players[voices.next % voices.players.length];
+    voices.next++;
+    player.volume = Math.min(1, Math.max(0.05, volume)) * MASTER;
     player.seekTo(0).catch(() => {});
     player.play();
   }
@@ -95,7 +117,8 @@ export class SandAudio {
           loop.playing = true;
           loop.player.play();
         }
-        if (Math.abs(loop.player.volume - loop.level) > 0.015) loop.player.volume = loop.level;
+        const volume = loop.level * MASTER;
+        if (Math.abs(loop.player.volume - volume) > 0.01) loop.player.volume = volume;
       } else if (loop.playing) {
         loop.playing = false;
         loop.player.volume = 0;
@@ -118,8 +141,8 @@ export class SandAudio {
 
   dispose() {
     for (const loop of this.loops.values()) loop.player.remove();
-    for (const player of this.thuds) player.remove();
+    for (const voices of this.shots.values()) voices.players.forEach((p) => p.remove());
     this.loops.clear();
-    this.thuds = [];
+    this.shots.clear();
   }
 }

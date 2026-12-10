@@ -25,6 +25,8 @@ const SLIDE_RATE = 0.5;
 const SETTLED = 0.0004;
 /** The tray floor: digging can't go below this. */
 const FLOOR = 0.03;
+/** The tallest sand can pile. */
+const MAX_HEIGHT = 0.96;
 
 // Water
 const FLOW = 0.2;
@@ -62,6 +64,9 @@ export type Stamp = {
 };
 
 export type FieldSnapshot = { heights: Float32Array; wet: Float32Array; water: Float32Array };
+
+/** A tray saved for the garden. */
+export type SavedField = { cols: number; rows: number; heights: Uint16Array; wet: Uint8Array; water: Uint8Array };
 
 export class SandField {
   readonly cols: number;
@@ -143,6 +148,57 @@ export class SandField {
     this.markAll();
   }
 
+  /** A compact copy of the tray for saving: 16-bit heights, 8-bit wetness and water. */
+  export(): SavedField {
+    const n = this.heights.length;
+    const heights = new Uint16Array(n);
+    const wet = new Uint8Array(n);
+    const water = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      heights[i] = Math.round(Math.min(1, Math.max(0, this.heights[i])) * 65535);
+      wet[i] = Math.round(Math.min(1, this.wet[i]) * 255);
+      water[i] = Math.round(Math.min(1, this.water[i] / (WATER_SCALE * 2)) * 255);
+    }
+    return { cols: this.cols, rows: this.rows, heights, wet, water };
+  }
+
+  /**
+   * Load a saved tray, resampling it if it was made on a tray of a different
+   * size (another phone, or a different screen layout).
+   */
+  import(saved: SavedField) {
+    const { cols, rows } = this;
+    const sx = (saved.cols - 1) / Math.max(1, cols - 1);
+    const sy = (saved.rows - 1) / Math.max(1, rows - 1);
+    const sample = (src: ArrayLike<number>, x: number, y: number) => {
+      const fx = Math.min(saved.cols - 1.001, x * sx);
+      const fy = Math.min(saved.rows - 1.001, y * sy);
+      const xi = Math.floor(fx);
+      const yi = Math.floor(fy);
+      const tx = fx - xi;
+      const ty = fy - yi;
+      const i = yi * saved.cols + xi;
+      return (
+        src[i] * (1 - tx) * (1 - ty) +
+        src[i + 1] * tx * (1 - ty) +
+        src[i + saved.cols] * (1 - tx) * ty +
+        src[i + saved.cols + 1] * tx * ty
+      );
+    };
+    for (let y = 0; y < rows; y++) {
+      for (let x = 0; x < cols; x++) {
+        const i = y * cols + x;
+        this.heights[i] = sample(saved.heights, x, y) / 65535;
+        this.wet[i] = sample(saved.wet, x, y) / 255;
+        this.water[i] = (sample(saved.water, x, y) / 255) * WATER_SCALE * 2;
+      }
+    }
+    this.waterActive = this.water.some((w) => w > 0);
+    this.anyWet = this.waterActive || this.wet.some((w) => w > 0);
+    this.wetVersion++;
+    this.markAll();
+  }
+
   get isSettling() {
     return this.dirty.x1 >= this.dirty.x0 || this.sweepRow >= 0;
   }
@@ -167,6 +223,36 @@ export class SandField {
 
   wetAt(x: number, y: number) {
     return this.wet[this.index(x, y)];
+  }
+
+  waterAt(x: number, y: number) {
+    return this.water[this.index(x, y)];
+  }
+
+  /** Lift a little water out of a puddle (a splash droplet). Returns the amount taken. */
+  takeWater(x: number, y: number, amount: number): number {
+    const i = this.index(x, y);
+    const taken = Math.min(amount, this.water[i]);
+    this.water[i] -= taken;
+    return taken;
+  }
+
+  /**
+   * Something solid pushed into a puddle: the water under it is shoved out to
+   * a ring around it, which then sloshes back. Returns how much water moved.
+   */
+  displaceWater(cx: number, cy: number, radius: number): number {
+    let moved = 0;
+    this.forDisc(cx, cy, radius, (i, _d2, dx, dy) => {
+      const w = this.water[i];
+      if (w <= 0) return;
+      this.water[i] = 0;
+      moved += w;
+      const d = Math.hypot(dx, dy) || 1;
+      this.splat(this.water, cx + (dx / d) * (radius + 1.2), cy + (dy / d) * (radius + 1.2), w);
+    });
+    if (moved > 0) this.wetVersion++;
+    return moved;
   }
 
   /** Average wetness over a disc. */
@@ -272,9 +358,30 @@ export class SandField {
   /** Add sand at a fractional position, split bilinearly over 4 cells. */
   deposit(x: number, y: number, amount: number) {
     this.splat(this.heights, x, y, amount);
+    this.spill(x, y);
     const xi = Math.floor(x);
     const yi = Math.floor(y);
     this.markDirty(xi - 2, yi - 2, xi + 3, yi + 3);
+  }
+
+  /**
+   * Sand can't pile higher than the tray allows: anything over the top
+   * tumbles off to a random spot nearby.
+   */
+  private spill(x: number, y: number) {
+    const { cols, rows, heights } = this;
+    const xi = Math.min(Math.max(Math.floor(x), 0), cols - 2);
+    const yi = Math.min(Math.max(Math.floor(y), 0), rows - 2);
+    for (const i of [yi * cols + xi, yi * cols + xi + 1, (yi + 1) * cols + xi, (yi + 1) * cols + xi + 1]) {
+      const excess = heights[i] - MAX_HEIGHT;
+      if (excess <= 0) continue;
+      heights[i] = MAX_HEIGHT;
+      const a = Math.random() * Math.PI * 2;
+      const tx = Math.min(cols - 1, Math.max(0, (i % cols) + Math.cos(a) * 2.5));
+      const ty = Math.min(rows - 1, Math.max(0, Math.floor(i / cols) + Math.sin(a) * 2.5));
+      const j = Math.round(ty) * cols + Math.round(tx);
+      heights[j] = Math.min(MAX_HEIGHT, heights[j] + excess);
+    }
   }
 
   /** Pour water at a fractional position. */
@@ -342,6 +449,33 @@ export class SandField {
     this.wetVersion++;
     this.markDirty(cx - radius - 3, cy - radius - 3, cx + radius + 3, cy + radius + 3);
     return wetness;
+  }
+
+  /**
+   * Turn out a bucket holding `mass` of sand at `wetness` as a moulded shape.
+   * The shape's height is set so it uses exactly the sand in the bucket (up to
+   * a sensible maximum). Returns the sand used; the rest stays in the bucket.
+   */
+  turnOut(cx: number, cy: number, radius: number, shape: MouldShape, mass: number, wetness: number): number {
+    let fill = 0;
+    this.forDisc(cx, cy, radius * 1.05, (_i, _d2, dx, dy) => {
+      fill += Math.max(0, mouldProfile(shape, dx / radius, dy / radius));
+    });
+    if (fill <= 0) return 0;
+    const height = Math.min(0.42, mass / fill);
+    let used = 0;
+    this.forDisc(cx, cy, radius * 1.05, (i, _d2, dx, dy) => {
+      const f = mouldProfile(shape, dx / radius, dy / radius);
+      if (f <= 0) return;
+      const add = Math.min(f * height, 0.98 - this.heights[i]);
+      if (add <= 0) return;
+      this.heights[i] += add;
+      used += add;
+      this.wet[i] = Math.max(this.wet[i], wetness);
+    });
+    this.wetVersion++;
+    this.markDirty(cx - radius - 3, cy - radius - 3, cx + radius + 3, cy + radius + 3);
+    return used;
   }
 
   /**

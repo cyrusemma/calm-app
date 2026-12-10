@@ -1,8 +1,10 @@
 import { WATER_SCALE } from './engine/SandField';
 
 /**
- * SkSL fragment shader that renders the sand tray.
+ * SkSL shaders that render the sand tray. Both views share the same surface
+ * shading; they differ only in how a screen pixel finds its spot in the sand.
  *
+ * Shading:
  * - Terrain: a low, raking light from the top-left (late-afternoon sun across
  *   a zen garden), so grooves throw shadows and ridges catch highlights.
  * - Grains: the surface is tiled with individual round grains (a jittered
@@ -12,8 +14,15 @@ import { WATER_SCALE } from './engine/SandField';
  * - Wet sand turns darker and richer, its grains clump together and catch
  *   glossy highlights.
  * - Standing water is tinted, reflects the sky, ripples gently and glints.
+ *
+ * Views:
+ * - SAND_2D_SKSL looks straight down (each pixel is its own spot).
+ * - SAND_3D_SKSL ray-marches the height field from a tilted, turnable camera
+ *   (see engine/camera.ts), so mounds rise up, hide what's behind them and the
+ *   tray has a rim around it.
  */
-export const SAND_SKSL = `
+
+const COMMON = `
 uniform shader heightMap;
 uniform shader wetMap;
 uniform float2 size;
@@ -34,6 +43,10 @@ const float WATER_SCALE = ${WATER_SCALE.toFixed(4)};
 float H(float2 p) {
   half4 c = heightMap.eval(p);
   return float(c.r) + float(c.g) / 255.0;
+}
+
+float D(float2 p) {
+  return float(wetMap.eval(p).g) * WATER_SCALE;
 }
 
 float hash(float2 p) {
@@ -78,7 +91,8 @@ float4 grains(float2 p) {
   return float4(best, id, sqrt(d2) - sqrt(d1));
 }
 
-half4 main(float2 xy) {
+// Colour of the sand surface at tray position xy (in points).
+float3 shadeSand(float2 xy) {
   float h = H(xy);
   float gx = (H(xy + float2(cell, 0.0)) - H(xy - float2(cell, 0.0))) * 0.5;
   float gy = (H(xy + float2(0.0, cell)) - H(xy - float2(0.0, cell))) * 0.5;
@@ -125,10 +139,8 @@ half4 main(float2 xy) {
 
   // Standing water.
   if (depth > 0.0004) {
-    float sx = (H(xy + float2(cell, 0.0)) + float(wetMap.eval(xy + float2(cell, 0.0)).g) * WATER_SCALE
-              - H(xy - float2(cell, 0.0)) - float(wetMap.eval(xy - float2(cell, 0.0)).g) * WATER_SCALE) * 0.5;
-    float sy = (H(xy + float2(0.0, cell)) + float(wetMap.eval(xy + float2(0.0, cell)).g) * WATER_SCALE
-              - H(xy - float2(0.0, cell)) - float(wetMap.eval(xy - float2(0.0, cell)).g) * WATER_SCALE) * 0.5;
+    float sx = (H(xy + float2(cell, 0.0)) + D(xy + float2(cell, 0.0)) - H(xy - float2(cell, 0.0)) - D(xy - float2(cell, 0.0))) * 0.5;
+    float sy = (H(xy + float2(0.0, cell)) + D(xy + float2(0.0, cell)) - H(xy - float2(0.0, cell)) - D(xy - float2(0.0, cell))) * 0.5;
     float2 rp = xy * 0.07;
     float rx = sin(rp.x * 2.3 + time * 1.6 + sin(rp.y * 1.7 + time * 0.7)) + sin(rp.y * 3.1 - time * 1.1);
     float ry = cos(rp.y * 2.6 + time * 1.3 + sin(rp.x * 1.9 - time * 0.5)) + cos(rp.x * 2.9 + time * 0.9);
@@ -139,17 +151,96 @@ half4 main(float2 xy) {
     float3 under = col * (1.0 - 0.3 * k);
     col = mix(col, mix(under, float3(0.15, 0.25, 0.3), k * 0.55), cover);
     // Sky reflection, stronger where the surface tilts (ripples, meniscus).
-    float sky = 0.06 + 0.5 * (1.0 - wn.z) * 6.0;
+    float sky = 0.06 + 3.0 * (1.0 - wn.z);
     col += float3(0.6, 0.72, 0.82) * sky * 0.35 * cover;
     col += float3(1.0, 0.98, 0.94) * pow(max(dot(wn, Hv), 0.0), 28.0) * 0.55 * cover;
     // Wet, dark line at the water's edge.
     col *= 1.0 - 0.15 * cover * (1.0 - smoothstep(0.004, 0.02, depth));
   }
+  return col;
+}
+`;
 
+export const SAND_2D_SKSL = `${COMMON}
+half4 main(float2 xy) {
+  float3 col = shadeSand(xy);
   // Tray walls.
   float edge = min(min(xy.x, xy.y), min(size.x - xy.x, size.y - xy.y));
   col *= mix(0.7, 1.0, smoothstep(0.0, 20.0, edge));
+  return half4(half3(col), 1.0);
+}
+`;
 
+export const SAND_3D_SKSL = `${COMMON}
+uniform float3 camPos;
+uniform float3 camForward;
+uniform float3 camRight;
+uniform float3 camUp;
+uniform float focal;
+uniform float relief;
+uniform float3 backdrop;
+
+const int STEPS = 64;
+const float RIM = 14.0;
+
+// Height of whatever the ray can hit at xy: the sand inside the tray, a
+// raised wooden rim around it, nothing beyond.
+float surfaceZ(float2 p) {
+  if (p.x >= 0.0 && p.y >= 0.0 && p.x <= size.x && p.y <= size.y) return H(p) * relief;
+  if (p.x > -RIM && p.y > -RIM && p.x < size.x + RIM && p.y < size.y + RIM) return relief * 0.66;
+  return -1.0;
+}
+
+half4 main(float2 xy) {
+  float2 c = size * 0.5;
+  float3 d = normalize(camForward * focal + camRight * (xy.x - c.x) - camUp * (xy.y - c.y));
+  float3 o = camPos;
+  // Soft gradient behind the tray.
+  float3 bg = backdrop * (0.85 + 0.3 * (xy.y / size.y));
+  if (d.z >= -0.0001) return half4(half3(bg), 1.0);
+
+  // Only search the slab of space the sand can occupy.
+  float tTop = (relief - o.z) / d.z;
+  float tBot = (0.0 - o.z) / d.z;
+  float dt = (tBot - tTop) / float(STEPS);
+  float t = tTop;
+  float tPrev = tTop;
+  bool hit = false;
+  for (int i = 0; i < STEPS; i++) {
+    float3 p = o + d * t;
+    if (p.z <= surfaceZ(p.xy)) {
+      hit = true;
+      break;
+    }
+    tPrev = t;
+    t += dt;
+  }
+  if (!hit) return half4(half3(bg), 1.0);
+
+  // Refine the hit between the last two samples.
+  for (int i = 0; i < 6; i++) {
+    float tm = (tPrev + t) * 0.5;
+    float3 p = o + d * tm;
+    if (p.z <= surfaceZ(p.xy)) t = tm; else tPrev = tm;
+  }
+  float3 p = o + d * t;
+  float2 q = p.xy;
+  float3 col;
+  if (q.x >= 0.0 && q.y >= 0.0 && q.x <= size.x && q.y <= size.y) {
+    col = shadeSand(q);
+    // The rim shades the sand right next to it.
+    float edge = min(min(q.x, q.y), min(size.x - q.x, size.y - q.y));
+    col *= mix(0.72, 1.0, smoothstep(0.0, 18.0, edge));
+  } else {
+    // Wooden rim: lit on top, darker on the inner walls.
+    float inner = min(min(-q.x, -q.y), min(q.x - size.x, q.y - size.y));
+    float top = smoothstep(relief * 0.6, relief * 0.66, p.z);
+    float grain = 0.9 + 0.1 * vnoise(float2(q.x * 0.04 + q.y * 0.01, q.y * 0.6));
+    col = float3(0.33, 0.25, 0.19) * grain * mix(0.55, 1.0, top) * (1.0 - 0.15 * smoothstep(-RIM, 0.0, -inner));
+  }
+  // A touch of atmospheric depth for far parts of the tray.
+  float far = clamp((t - length(camPos - float3(c, relief * 0.5))) / (size.y * 1.5), 0.0, 1.0);
+  col = mix(col, bg, far * 0.25);
   return half4(half3(col), 1.0);
 }
 `;
